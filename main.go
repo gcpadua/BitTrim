@@ -42,6 +42,7 @@ func main() {
 	})
 
 	b.SetBgColor(imgui.NewVec4(0.06, 0.07, 0.09, 1.0))
+	b.SetTargetFPS(144)
 	b.CreateWindow("BitTrim", 1220, 820)
 
 	if img, _, err := image.Decode(bytes.NewReader(appIconPNG)); err == nil {

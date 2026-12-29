@@ -21,12 +21,13 @@ int bt_mpv_load_file(bt_mpv_ctx* ctx, const char* path);
 void bt_mpv_set_pause(bt_mpv_ctx* ctx, int paused);
 int  bt_mpv_get_pause(bt_mpv_ctx* ctx);
 void bt_mpv_seek(bt_mpv_ctx* ctx, double seconds);
+void bt_mpv_seek_fast(bt_mpv_ctx* ctx, double seconds);
 void bt_mpv_frame_step(bt_mpv_ctx* ctx, int forward);
 void bt_mpv_set_volume(bt_mpv_ctx* ctx, double volume);
 double bt_mpv_get_time_pos(bt_mpv_ctx* ctx);
 double bt_mpv_get_duration(bt_mpv_ctx* ctx);
 
-// Drains pending mpv events (non-blocking) to keep mpv's event queue healthy.
+// Drains pending mpv events (non-blocking) and updates cached property values.
 void bt_mpv_poll_events(bt_mpv_ctx* ctx);
 
 // Renders the latest video frame into an internal OpenGL FBO of size (width x height)

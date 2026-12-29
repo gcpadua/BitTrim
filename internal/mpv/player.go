@@ -90,6 +90,13 @@ func (p *Player) Seek(seconds float64) {
 	C.bt_mpv_seek(p.ctx, C.double(seconds))
 }
 
+func (p *Player) SeekFast(seconds float64) {
+	if p == nil || p.ctx == nil {
+		return
+	}
+	C.bt_mpv_seek_fast(p.ctx, C.double(seconds))
+}
+
 func (p *Player) FrameStep(forward bool) {
 	if p == nil || p.ctx == nil {
 		return

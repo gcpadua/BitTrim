@@ -28,12 +28,20 @@ typedef enum mpv_format {
     MPV_FORMAT_DOUBLE = 5
 } mpv_format;
 
+#define MPV_EVENT_PROPERTY_CHANGE 22
+
 typedef struct mpv_event {
     int event_id;
     int error;
     uint64_t reply_userdata;
     void *data;
 } mpv_event;
+
+typedef struct mpv_event_property {
+    const char *name;
+    mpv_format format;
+    void *data;
+} mpv_event_property;
 
 typedef enum mpv_render_param_type {
     MPV_RENDER_PARAM_INVALID           = 0,
@@ -71,6 +79,8 @@ typedef int (*pfn_mpv_command)(mpv_handle*, const char**);
 typedef int (*pfn_mpv_command_async)(mpv_handle*, uint64_t, const char**);
 typedef int (*pfn_mpv_get_property)(mpv_handle*, const char*, mpv_format, void*);
 typedef int (*pfn_mpv_set_property)(mpv_handle*, const char*, mpv_format, void*);
+typedef int (*pfn_mpv_set_property_async)(mpv_handle*, uint64_t, const char*, mpv_format, void*);
+typedef int (*pfn_mpv_observe_property)(mpv_handle*, uint64_t, const char*, mpv_format);
 typedef mpv_event* (*pfn_mpv_wait_event)(mpv_handle*, double);
 typedef void (*pfn_mpv_terminate_destroy)(mpv_handle*);
 typedef const char* (*pfn_mpv_error_string)(int);
@@ -119,6 +129,12 @@ typedef void (GL_API *pfn_glDeleteTextures)(GLsizei, const GLuint*);
 typedef void (GL_API *pfn_glGetIntegerv)(GLenum, GLint*);
 typedef void (GL_API *pfn_glViewport)(GLint, GLint, GLsizei, GLsizei);
 
+enum {
+    PROP_TIME_POS = 1,
+    PROP_DURATION = 2,
+    PROP_PAUSE    = 3
+};
+
 struct bt_mpv_ctx {
     bt_lib_handle lib;
     mpv_handle* mpv;
@@ -132,6 +148,8 @@ struct bt_mpv_ctx {
     pfn_mpv_command_async command_async;
     pfn_mpv_get_property get_property;
     pfn_mpv_set_property set_property;
+    pfn_mpv_set_property_async set_property_async;
+    pfn_mpv_observe_property observe_property;
     pfn_mpv_wait_event wait_event;
     pfn_mpv_terminate_destroy terminate_destroy;
     pfn_mpv_error_string error_string;
@@ -166,6 +184,11 @@ struct bt_mpv_ctx {
     int fbo_w;
     int fbo_h;
     volatile int needs_redraw;
+
+    // Lock-free cached properties updated asynchronously by mpv_observe_property
+    double cached_time_pos;
+    double cached_duration;
+    int    cached_paused;
 };
 
 static void set_err(char* buf, int len, const char* msg) {
@@ -257,7 +280,6 @@ static void on_mpv_render_update(void* cb_ctx) {
 }
 
 bt_mpv_ctx* bt_mpv_create(const char* lib_path, char* err_buf, int err_buf_len) {
-    // libmpv requires C locale for LC_NUMERIC
     setlocale(LC_NUMERIC, "C");
 
     bt_lib_handle lib = open_mpv_lib(lib_path);
@@ -272,6 +294,7 @@ bt_mpv_ctx* bt_mpv_create(const char* lib_path, char* err_buf, int err_buf_len) 
         return NULL;
     }
     ctx->lib = lib;
+    ctx->cached_paused = 1;
 
     #define LOAD_MPV(field, sym) \
         ctx->field = (pfn_##sym)load_sym(lib, #sym); \
@@ -288,6 +311,8 @@ bt_mpv_ctx* bt_mpv_create(const char* lib_path, char* err_buf, int err_buf_len) 
     LOAD_MPV(command_async, mpv_command_async);
     LOAD_MPV(get_property, mpv_get_property);
     LOAD_MPV(set_property, mpv_set_property);
+    LOAD_MPV(set_property_async, mpv_set_property_async);
+    LOAD_MPV(observe_property, mpv_observe_property);
     LOAD_MPV(wait_event, mpv_wait_event);
     LOAD_MPV(terminate_destroy, mpv_terminate_destroy);
     LOAD_MPV(error_string, mpv_error_string);
@@ -321,6 +346,11 @@ bt_mpv_ctx* bt_mpv_create(const char* lib_path, char* err_buf, int err_buf_len) 
         free(ctx);
         return NULL;
     }
+
+    // Observe properties asynchronously so UI reads never stall on mpv core locks
+    ctx->observe_property(ctx->mpv, PROP_TIME_POS, "time-pos", MPV_FORMAT_DOUBLE);
+    ctx->observe_property(ctx->mpv, PROP_DURATION, "duration", MPV_FORMAT_DOUBLE);
+    ctx->observe_property(ctx->mpv, PROP_PAUSE, "pause", MPV_FORMAT_FLAG);
 
     return ctx;
 }
@@ -407,9 +437,11 @@ int bt_mpv_init_gl(bt_mpv_ctx* ctx, char* err_buf, int err_buf_len) {
 int bt_mpv_load_file(bt_mpv_ctx* ctx, const char* path) {
     if (!ctx || !ctx->mpv || !path) return -1;
     int paused = 1;
-    ctx->set_property(ctx->mpv, "pause", MPV_FORMAT_FLAG, &paused);
+    ctx->cached_paused = 1;
+    ctx->cached_time_pos = 0.0;
+    ctx->set_property_async(ctx->mpv, 0, "pause", MPV_FORMAT_FLAG, &paused);
     const char* cmd[] = { "loadfile", path, "replace", NULL };
-    int rc = ctx->command(ctx->mpv, cmd);
+    int rc = ctx->command_async(ctx->mpv, 0, cmd);
     ctx->needs_redraw = 1;
     return rc;
 }
@@ -417,22 +449,33 @@ int bt_mpv_load_file(bt_mpv_ctx* ctx, const char* path) {
 void bt_mpv_set_pause(bt_mpv_ctx* ctx, int paused) {
     if (!ctx || !ctx->mpv) return;
     int flag = paused ? 1 : 0;
-    ctx->set_property(ctx->mpv, "pause", MPV_FORMAT_FLAG, &flag);
+    ctx->cached_paused = flag;
+    ctx->set_property_async(ctx->mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
 }
 
 int bt_mpv_get_pause(bt_mpv_ctx* ctx) {
-    if (!ctx || !ctx->mpv) return 1;
-    int flag = 1;
-    ctx->get_property(ctx->mpv, "pause", MPV_FORMAT_FLAG, &flag);
-    return flag;
+    if (!ctx) return 1;
+    return ctx->cached_paused;
 }
 
 void bt_mpv_seek(bt_mpv_ctx* ctx, double seconds) {
     if (!ctx || !ctx->mpv) return;
     if (seconds < 0) seconds = 0;
+    ctx->cached_time_pos = seconds;
     char buf[64];
     snprintf(buf, sizeof(buf), "%.3f", seconds);
     const char* cmd[] = { "seek", buf, "absolute+exact", NULL };
+    ctx->command_async(ctx->mpv, 0, cmd);
+    ctx->needs_redraw = 1;
+}
+
+void bt_mpv_seek_fast(bt_mpv_ctx* ctx, double seconds) {
+    if (!ctx || !ctx->mpv) return;
+    if (seconds < 0) seconds = 0;
+    ctx->cached_time_pos = seconds;
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%.3f", seconds);
+    const char* cmd[] = { "seek", buf, "absolute+keyframes", NULL };
     ctx->command_async(ctx->mpv, 0, cmd);
     ctx->needs_redraw = 1;
 }
@@ -448,25 +491,17 @@ void bt_mpv_set_volume(bt_mpv_ctx* ctx, double volume) {
     if (!ctx || !ctx->mpv) return;
     if (volume < 0) volume = 0;
     if (volume > 100) volume = 100;
-    ctx->set_property(ctx->mpv, "volume", MPV_FORMAT_DOUBLE, &volume);
+    ctx->set_property_async(ctx->mpv, 0, "volume", MPV_FORMAT_DOUBLE, &volume);
 }
 
 double bt_mpv_get_time_pos(bt_mpv_ctx* ctx) {
-    if (!ctx || !ctx->mpv) return 0.0;
-    double val = 0.0;
-    if (ctx->get_property(ctx->mpv, "time-pos", MPV_FORMAT_DOUBLE, &val) < 0) {
-        return 0.0;
-    }
-    return val;
+    if (!ctx) return 0.0;
+    return ctx->cached_time_pos;
 }
 
 double bt_mpv_get_duration(bt_mpv_ctx* ctx) {
-    if (!ctx || !ctx->mpv) return 0.0;
-    double val = 0.0;
-    if (ctx->get_property(ctx->mpv, "duration", MPV_FORMAT_DOUBLE, &val) < 0) {
-        return 0.0;
-    }
-    return val;
+    if (!ctx) return 0.0;
+    return ctx->cached_duration;
 }
 
 void bt_mpv_poll_events(bt_mpv_ctx* ctx) {
@@ -475,6 +510,28 @@ void bt_mpv_poll_events(bt_mpv_ctx* ctx) {
         mpv_event* ev = ctx->wait_event(ctx->mpv, 0.0);
         if (!ev || ev->event_id == 0) {
             break;
+        }
+        if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE && ev->data) {
+            mpv_event_property* prop = (mpv_event_property*)ev->data;
+            if (prop->data) {
+                switch (ev->reply_userdata) {
+                    case PROP_TIME_POS:
+                        if (prop->format == MPV_FORMAT_DOUBLE) {
+                            ctx->cached_time_pos = *(double*)prop->data;
+                        }
+                        break;
+                    case PROP_DURATION:
+                        if (prop->format == MPV_FORMAT_DOUBLE) {
+                            ctx->cached_duration = *(double*)prop->data;
+                        }
+                        break;
+                    case PROP_PAUSE:
+                        if (prop->format == MPV_FORMAT_FLAG) {
+                            ctx->cached_paused = *(int*)prop->data;
+                        }
+                        break;
+                }
+            }
         }
     }
 }

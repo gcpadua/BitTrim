@@ -159,7 +159,7 @@ func testVAAPIEncoder(ctx context.Context, ffmpegPath, device, encoder string) b
 	cmd := exec.CommandContext(tctx, ffmpegPath,
 		"-hide_banner", "-v", "error",
 		"-vaapi_device", device,
-		"-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1",
+		"-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.1",
 		"-vf", "format=nv12,hwupload",
 		"-c:v", encoder,
 		"-frames:v", "1",
@@ -174,7 +174,7 @@ func testGenericHWEncoder(ctx context.Context, ffmpegPath, encoder string) bool 
 	defer cancel()
 	cmd := exec.CommandContext(tctx, ffmpegPath,
 		"-hide_banner", "-v", "error",
-		"-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1",
+		"-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.1",
 		"-pix_fmt", "yuv420p",
 		"-c:v", encoder,
 		"-frames:v", "1",
