@@ -32,7 +32,8 @@ func main() {
 		app.QueueDroppedFile(os.Args[1])
 	}
 
-	b, err := backend.CreateBackend(glfwbackend.NewGLFWBackend())
+	glfwBackend := glfwbackend.NewGLFWBackend()
+	b, err := backend.CreateBackend(glfwBackend)
 	if err != nil {
 		log.Fatalf("failed to create GLFW backend: %v", err)
 	}
@@ -42,8 +43,24 @@ func main() {
 	})
 
 	b.SetBgColor(imgui.NewVec4(0.06, 0.07, 0.09, 1.0))
-	b.SetTargetFPS(144)
+	// Cap frame pacing smoothly via TargetFPS instead of blocking glfwSwapInterval(1),
+	// which prevents synchronous VSync stalls inside GLFW's resize refresh callback on Linux/XWayland.
+	b.SetTargetFPS(120)
 	b.CreateWindow("BitTrim", 1220, 820)
+	b.SetWindowSizeLimits(860, 620, -1, -1)
+
+	// Once the OpenGL context is active on the first frame, permanently disable
+	// multi-viewport platform windows (which cimgui-go enables after CreateContext)
+	// and disable blocking swap interval so window edge dragging is instantaneous.
+	runtimeInitDone := false
+	b.SetBeforeRenderHook(func() {
+		if !runtimeInitDone {
+			runtimeInitDone = true
+			io := imgui.CurrentIO()
+			io.SetConfigFlags(io.ConfigFlags() &^ imgui.ConfigFlagsViewportsEnable)
+			_ = glfwBackend.SetSwapInterval(0)
+		}
+	})
 
 	if img, _, err := image.Decode(bytes.NewReader(appIconPNG)); err == nil {
 		b.SetIcons(img)

@@ -61,6 +61,14 @@ func (p *Player) LoadFile(path string) error {
 	return nil
 }
 
+// Stop stops playback and clears the currently loaded video.
+func (p *Player) Stop() {
+	if p == nil || p.ctx == nil {
+		return
+	}
+	C.bt_mpv_stop(p.ctx)
+}
+
 func (p *Player) SetPaused(paused bool) {
 	if p == nil || p.ctx == nil {
 		return

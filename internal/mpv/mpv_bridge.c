@@ -446,6 +446,17 @@ int bt_mpv_load_file(bt_mpv_ctx* ctx, const char* path) {
     return rc;
 }
 
+void bt_mpv_stop(bt_mpv_ctx* ctx) {
+    if (!ctx || !ctx->mpv) return;
+    int paused = 1;
+    ctx->cached_paused = 1;
+    ctx->cached_time_pos = 0.0;
+    ctx->cached_duration = 0.0;
+    ctx->set_property_async(ctx->mpv, 0, "pause", MPV_FORMAT_FLAG, &paused);
+    const char* cmd[] = { "stop", NULL };
+    ctx->command_async(ctx->mpv, 0, cmd);
+}
+
 void bt_mpv_set_pause(bt_mpv_ctx* ctx, int paused) {
     if (!ctx || !ctx->mpv) return;
     int flag = paused ? 1 : 0;

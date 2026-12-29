@@ -13,7 +13,7 @@ import (
 
 func pickVideoFile() (string, error) {
 	path, err := zenity.SelectFile(
-		zenity.Title("Selecionar Video"),
+		zenity.Title("Select Video"),
 		zenity.FileFilters{
 			{
 				Name:     "Videos (*.mp4, *.mkv, *.mov, *.webm, *.avi, *.m4v, *.ts, *.flv)",
@@ -29,7 +29,7 @@ func pickVideoFile() (string, error) {
 
 func pickSaveFile(defaultPath string) (string, error) {
 	path, err := zenity.SelectFileSave(
-		zenity.Title("Salvar Video Exportado"),
+		zenity.Title("Save Exported Video"),
 		zenity.Filename(defaultPath),
 		zenity.ConfirmOverwrite(),
 		zenity.FileFilters{

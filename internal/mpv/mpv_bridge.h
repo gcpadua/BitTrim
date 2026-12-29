@@ -17,6 +17,9 @@ int bt_mpv_init_gl(bt_mpv_ctx* ctx, char* err_buf, int err_buf_len);
 // Loads a media file into mpv (starts paused on first frame).
 int bt_mpv_load_file(bt_mpv_ctx* ctx, const char* path);
 
+// Stops playback and unloads the current media file.
+void bt_mpv_stop(bt_mpv_ctx* ctx);
+
 // Playback controls
 void bt_mpv_set_pause(bt_mpv_ctx* ctx, int paused);
 int  bt_mpv_get_pause(bt_mpv_ctx* ctx);

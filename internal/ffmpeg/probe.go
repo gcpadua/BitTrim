@@ -89,8 +89,10 @@ func ProbeVideo(ctx context.Context, bins Binaries, videoPath string) (VideoInfo
 		info.FileSizeBytes = st.Size()
 		info.FileSizeMB = float64(st.Size()) / (1024.0 * 1024.0)
 	}
-	if b, err := strconv.ParseInt(parsed.Format.BitRate, 10, 64); err == nil {
+	if b, err := strconv.ParseInt(parsed.Format.BitRate, 10, 64); err == nil && b > 0 {
 		info.BitrateKbps = int(b / 1000)
+	} else if info.FileSizeBytes > 0 && info.Duration > 0 {
+		info.BitrateKbps = int((float64(info.FileSizeBytes) * 8.0 / info.Duration) / 1000.0)
 	}
 
 	foundVideo := false

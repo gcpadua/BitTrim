@@ -41,15 +41,15 @@ func isKDE() bool {
 func pickVideoFile() (string, error) {
 	home, _ := os.UserHomeDir()
 	kdialogArgs := []string{
-		"--title", "Selecionar Video",
+		"--title", "Select Video",
 		"--getopenfilename", home,
-		"Videos (*.mp4 *.mkv *.mov *.webm *.avi *.m4v *.ts *.flv *.wmv);;Todos os arquivos (*)",
+		"Videos (*.mp4 *.mkv *.mov *.webm *.avi *.m4v *.ts *.flv *.wmv);;All Files (*)",
 	}
 	zenityArgs := []string{
 		"--file-selection",
-		"--title=Selecionar Video",
+		"--title=Select Video",
 		"--file-filter=Videos | *.mp4 *.mkv *.mov *.webm *.avi *.m4v *.ts *.flv *.wmv *.MP4 *.MKV *.MOV *.WEBM",
-		"--file-filter=Todos os arquivos | *",
+		"--file-filter=All Files | *",
 	}
 
 	type tool struct {
@@ -91,14 +91,14 @@ func pickVideoFile() (string, error) {
 	}
 
 	if !foundAny {
-		return "", fmt.Errorf("nenhum seletor de arquivos (kdialog/zenity) encontrado no sistema")
+		return "", fmt.Errorf("no file dialog tool (kdialog/zenity) found on system")
 	}
 	return "", lastErr
 }
 
 func pickSaveFile(defaultPath string) (string, error) {
 	kdialogArgs := []string{
-		"--title", "Salvar Video Exportado",
+		"--title", "Save Exported Video",
 		"--getsavefilename", defaultPath,
 		"MP4 Video (*.mp4);;Matroska Video (*.mkv)",
 	}
@@ -106,7 +106,7 @@ func pickSaveFile(defaultPath string) (string, error) {
 		"--file-selection",
 		"--save",
 		"--confirm-overwrite",
-		"--title=Salvar Video Exportado",
+		"--title=Save Exported Video",
 		"--filename=" + defaultPath,
 		"--file-filter=MP4 Video (*.mp4) | *.mp4",
 		"--file-filter=Matroska Video (*.mkv) | *.mkv",
@@ -155,7 +155,7 @@ func pickSaveFile(defaultPath string) (string, error) {
 	}
 
 	if !foundAny {
-		return "", fmt.Errorf("nenhum seletor de arquivos (kdialog/zenity) encontrado no sistema")
+		return "", fmt.Errorf("no file dialog tool (kdialog/zenity) found on system")
 	}
 	return "", lastErr
 }
