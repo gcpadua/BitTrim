@@ -1,6 +1,8 @@
 # Binaries & build outputs
 /build/bin/
 /internal/ffmpeg/embedded/
+/internal/mpv/embedded/
+BitTrim
 *.exe
 *.AppImage
 AppDir/

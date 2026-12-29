@@ -3,4 +3,5 @@ SELF=$(readlink -f "$0")
 HERE=${SELF%/*}
 export APPDIR="${APPDIR:-$HERE}"
 export PATH="${APPDIR}/usr/bin:${PATH}"
+export LD_LIBRARY_PATH="${APPDIR}/usr/lib:${LD_LIBRARY_PATH}"
 exec "${APPDIR}/usr/bin/BitTrim" "$@"

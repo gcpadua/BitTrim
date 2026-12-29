@@ -1,25 +1,27 @@
-# BitTrim — Video Trimmer & Target-Size Compressor
+# BitTrim — Native Video Trimmer & Target-Size Compressor
 
-**BitTrim** é uma aplicação desktop multiplataforma (**Windows `.exe`** e **Linux `.AppImage`**) escrita em **Go + Wails v2** para cortar e recodificar vídeos em **H.264**, **H.265 (HEVC)** ou **AV1**, atingindo um tamanho de arquivo alvo (Discord Free 10 MB, 20 MB, 50 MB, 100 MB, Discord Nitro 500 MB ou customizado) ou mantendo um bitrate fixo.
+**BitTrim** é uma aplicação desktop **100% nativa (zero WebView / zero Electron)** para **Windows (`.exe`)** e **Linux (`.AppImage`)**, escrita em **Go + Dear ImGui (OpenGL/GLFW) + `libmpv` + FFmpeg**, para cortar e recodificar vídeos em **H.264**, **H.265 (HEVC)** ou **AV1**.
 
 ## Recursos
 
-- **Tela inicial Arraste e Solte**: arraste qualquer vídeo para a janela ou clique para selecionar.
-- **Player integrado com Timeline de Corte**: duas barras arrastáveis (Início e Fim), strip de thumbnails, loop no trecho cortado e atalhos (`Espaço`, `[`, `]`, `←`, `→`).
-- **Seletor de Codec acima do player**: **H.264**, **H.265** ou **AV1**, com detecção automática de aceleração de hardware (**VAAPI** no Linux; **NVENC / QSV / AMF** no Windows) e fallback para CPU (`libx264`, `libx265`, `libsvtav1`).
-- **Dois modos de travamento**:
-  - **Travar Tamanho (Target Size)**: escolha um preset (**Discord Free 10 MB**, **20 MB**, **50 MB**, **100 MB**, **Discord Nitro 500 MB** ou **Custom**) — ao variar a duração do corte, o bitrate de vídeo é recalculado automaticamente (com 2-pass em software para precisão máxima).
-  - **Travar Bitrate**: defina o bitrate de vídeo — ao variar a duração do corte, o tamanho final estimado é atualizado em tempo real.
-- **FFmpeg embutido (zero dependências)**:
-  - **Linux `.AppImage`**: empacota `ffmpeg` e `ffprobe` (BtbN Linux64 GPL) com suporte a **VAAPI** (`h264_vaapi`, `hevc_vaapi`, `av1_vaapi`).
-  - **Windows `.exe`**: binário único com `ffmpeg.exe` e `ffprobe.exe` embutidos internamente (`-tags embed_ffmpeg`).
+- **Interface 100% nativa (OpenGL + Dear ImGui):** leve, rápida e sem WebView.
+- **Player nativo via `libmpv` (OpenGL FBO):** reproduz praticamente qualquer container/codec (MP4, MKV, MOV, WEBM, AVI, H.264, H.265, AV1, VP9) com áudio sincronizado, decodificação por hardware e step frame-a-frame.
+- **Tela inicial Arraste e Solte:** arraste qualquer vídeo para a janela (callback nativo GLFW) ou clique para selecionar via diálogo nativo do sistema.
+- **Timeline de corte customizada:** duas barras arrastáveis (Início e Fim), loop no trecho cortado e atalhos (`Espaço`, `[`, `]`, `←`, `→`).
+- **Seletor de Codec acima do player:** **H.264**, **H.265** ou **AV1**, com detecção automática de GPU (**VAAPI** no Linux; **NVENC / QSV / AMF** no Windows) e fallback para CPU (`libx264`, `libx265`, `libsvtav1`).
+- **Dois modos de travamento:**
+  - **Travar Tamanho (Target Size):** presets **Discord Free (10 MB)**, **20 MB**, **50 MB**, **100 MB**, **Discord Nitro (500 MB)** ou **Custom** — variar o corte recalcula automaticamente o bitrate de vídeo (com 2-pass em software).
+  - **Travar Bitrate:** variar o corte atualiza em tempo real o tamanho final estimado.
+- **Tudo embutido (zero dependências):**
+  - **Linux `.AppImage`:** empacota `ffmpeg` + `ffprobe` (BtbN Linux64 GPL com suporte **VAAPI**) e `libmpv.so.2`.
+  - **Windows `.exe`:** binário único com `ffmpeg.exe`, `ffprobe.exe` e `libmpv-2.dll` embutidos internamente (`-tags embed_ffmpeg`).
 
 ## Desenvolvimento Local
 
 ```bash
-# Rodar testes do backend Go + FFmpeg
+# Rodar testes do backend Go + FFmpeg + libmpv
 go test -v ./internal/...
 
-# Compilar localmente (requer Wails CLI v2 e webkit2gtk-4.1 no Linux)
-wails build -tags webkit2_41
+# Compilar nativamente (Linux requer gcc, libgl, xorg-dev e libmpv)
+go build -o BitTrim .
 ```

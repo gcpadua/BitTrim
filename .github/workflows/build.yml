@@ -1,4 +1,4 @@
-name: Build Windows EXE & Linux AppImage
+name: Build Native Windows EXE & Linux AppImage
 
 on:
   push:
@@ -19,14 +19,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
-      - name: Install FFmpeg for integration tests
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+          go-version: "1.25"
+      - name: Install FFmpeg & libmpv for tests
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libmpv2
       - name: Run unit & integration tests
-        run: go test -v ./internal/...
+        run: go test -v ./internal/ffmpeg/... ./internal/mpv/...
 
   build-linux:
-    name: Build Linux AppImage (with VAAPI FFmpeg)
+    name: Build Linux AppImage (Native ImGui + libmpv + VAAPI FFmpeg)
     runs-on: ubuntu-latest
     needs: test
     steps:
@@ -34,23 +34,17 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.25"
 
-      - name: Install GTK3 & WebKit2GTK 4.1 dependencies
+      - name: Install OpenGL, X11, and libmpv dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libfuse2 xz-utils curl
+          sudo apt-get install -y libgl1-mesa-dev xorg-dev libmpv2 libfuse2 xz-utils curl
 
-      - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2
-
-      - name: Tidy Go dependencies
-        run: go mod tidy
-
-      - name: Build BitTrim binary
+      - name: Build native BitTrim binary
         run: |
-          export PATH="$HOME/go/bin:$PATH"
-          wails build -clean -platform linux/amd64 -tags webkit2_41
+          CGO_ENABLED=1 go build -ldflags="-s -w" -o BitTrim .
+          ls -lh BitTrim
 
       - name: Download BtbN Linux64 GPL FFmpeg (with VAAPI support)
         run: |
@@ -66,13 +60,29 @@ jobs:
           ./ffmpeg-extract/bin/ffmpeg -hide_banner -encoders | grep -q "hevc_vaapi"
           ./ffmpeg-extract/bin/ffmpeg -hide_banner -encoders | grep -q "av1_vaapi"
 
-      - name: Assemble AppDir & build AppImage
+      - name: Assemble AppDir (BitTrim + VAAPI FFmpeg + libmpv) & build AppImage
         run: |
-          mkdir -p AppDir/usr/bin
-          cp build/bin/BitTrim AppDir/usr/bin/BitTrim
+          mkdir -p AppDir/usr/bin AppDir/usr/lib
+          cp BitTrim AppDir/usr/bin/BitTrim
           cp ffmpeg-extract/bin/ffmpeg AppDir/usr/bin/ffmpeg
           cp ffmpeg-extract/bin/ffprobe AppDir/usr/bin/ffprobe
           chmod +x AppDir/usr/bin/BitTrim AppDir/usr/bin/ffmpeg AppDir/usr/bin/ffprobe
+
+          # Bundle libmpv.so.2 and its non-system/non-GPU-driver shared dependencies
+          MPV_SO=$(ldconfig -p | awk '/libmpv\.so\.2 /{print $NF; exit}')
+          cp -L "$MPV_SO" AppDir/usr/lib/libmpv.so.2
+          ldd "$MPV_SO" | awk '/=> \//{print $3}' | while read -r dep; do
+            base=$(basename "$dep")
+            case "$base" in
+              libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|ld-linux*|libstdc++.so*|libgcc_s.so*|\
+              libGL*.so*|libEGL*.so*|libX11*.so*|libxcb*.so*|libwayland*.so*|libdrm*.so*|libva*.so*|\
+              libasound*.so*|libpulse*.so*|libpipewire*.so*|libvulkan*.so*|libz.so*|libexpat*.so*|libfontconfig*.so*|libfreetype*.so*)
+                ;;
+              *)
+                cp -Ln "$dep" AppDir/usr/lib/ || true
+                ;;
+            esac
+          done
 
           cp build/linux/AppRun AppDir/AppRun
           chmod +x AppDir/AppRun
@@ -93,7 +103,7 @@ jobs:
           path: BitTrim-linux-x86_64.AppImage
 
   build-windows:
-    name: Build Windows EXE (with bundled FFmpeg)
+    name: Build Windows EXE (Native ImGui + embedded libmpv + FFmpeg)
     runs-on: windows-latest
     needs: test
     steps:
@@ -101,22 +111,13 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.25"
 
-      - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2
-
-      - name: Download BtbN Win64 GPL FFmpeg & compress for embedding
+      - name: Download BtbN Win64 GPL FFmpeg & shinchiro libmpv-2.dll
         shell: pwsh
         run: |
-          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
-          Invoke-WebRequest -Uri $url -OutFile "ffmpeg-win64.zip"
-          Expand-Archive -Path "ffmpeg-win64.zip" -DestinationPath "ffmpeg-extract" -Force
-          $binDir = Get-ChildItem -Path "ffmpeg-extract" -Directory | Select-Object -First 1
-          $ff = Join-Path $binDir.FullName "bin\ffmpeg.exe"
-          $fp = Join-Path $binDir.FullName "bin\ffprobe.exe"
-
           New-Item -ItemType Directory -Force -Path "internal\ffmpeg\embedded" | Out-Null
+          New-Item -ItemType Directory -Force -Path "internal\mpv\embedded" | Out-Null
 
           function Compress-Gzip($src, $dst) {
             $inStream = [System.IO.File]::OpenRead($src)
@@ -128,18 +129,31 @@ jobs:
             $inStream.Close()
           }
 
-          Compress-Gzip $ff "internal\ffmpeg\embedded\ffmpeg.gz"
-          Compress-Gzip $fp "internal\ffmpeg\embedded\ffprobe.gz"
-          Get-ChildItem "internal\ffmpeg\embedded"
+          # 1. FFmpeg + FFprobe
+          $ffUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+          Invoke-WebRequest -Uri $ffUrl -OutFile "ffmpeg-win64.zip"
+          Expand-Archive -Path "ffmpeg-win64.zip" -DestinationPath "ffmpeg-extract" -Force
+          $binDir = Get-ChildItem -Path "ffmpeg-extract" -Directory | Select-Object -First 1
+          Compress-Gzip (Join-Path $binDir.FullName "bin\ffmpeg.exe") "internal\ffmpeg\embedded\ffmpeg.gz"
+          Compress-Gzip (Join-Path $binDir.FullName "bin\ffprobe.exe") "internal\ffmpeg\embedded\ffprobe.gz"
 
-      - name: Tidy Go dependencies
-        run: go mod tidy
+          # 2. libmpv-2.dll from shinchiro/mpv-winbuild-cmake
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-[0-9].*\.7z$" } | Select-Object -First 1
+          if (-not $asset) { throw "Could not find mpv-dev-x86_64 asset" }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "mpv-dev.7z"
+          7z x mpv-dev.7z -ompv-extract -y | Out-Null
+          $mpvDll = Get-ChildItem -Path "mpv-extract" -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+          if (-not $mpvDll) { throw "libmpv-2.dll not found in archive" }
+          Compress-Gzip $mpvDll.FullName "internal\mpv\embedded\libmpv.gz"
 
-      - name: Build self-contained Windows EXE
+          Get-ChildItem "internal\ffmpeg\embedded", "internal\mpv\embedded"
+
+      - name: Build self-contained native Windows EXE
         shell: pwsh
         run: |
-          wails build -clean -platform windows/amd64 -tags embed_ffmpeg
-          Copy-Item "build\bin\BitTrim.exe" "BitTrim-windows-amd64.exe"
+          $env:CGO_ENABLED = "1"
+          go build -tags embed_ffmpeg -ldflags="-s -w -H=windowsgui" -o BitTrim-windows-amd64.exe .
           Get-Item "BitTrim-windows-amd64.exe" | Select-Object Name, Length
 
       - name: Upload Windows EXE artifact
