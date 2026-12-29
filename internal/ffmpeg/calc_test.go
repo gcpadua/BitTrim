@@ -11,8 +11,8 @@ func TestCalculateVideoBitrate_DiscordFree(t *testing.T) {
 	if res.VideoBitrateKbps <= 2000 || res.VideoBitrateKbps >= 2800 {
 		t.Fatalf("unexpected video bitrate for 10MB/30s: got %d kbps", res.VideoBitrateKbps)
 	}
-	if res.EstimatedSizeMB > 10.5 || res.EstimatedSizeMB < 9.0 {
-		t.Fatalf("expected estimated size near 10MB, got %.2f MB", res.EstimatedSizeMB)
+	if res.EstimatedSizeMB > 10.0 || res.EstimatedSizeMB < 8.8 {
+		t.Fatalf("expected estimated size safely under 10MB, got %.2f MB", res.EstimatedSizeMB)
 	}
 	if res.LowQualityWarn || res.ImpossibleTarget {
 		t.Fatalf("should not warn on 10MB/30s: %+v", res)

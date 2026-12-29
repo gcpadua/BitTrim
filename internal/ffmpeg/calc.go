@@ -2,11 +2,12 @@ package ffmpeg
 
 import "math"
 
-// SafetyFactor reserves ~4% for MP4 container/muxing overhead so files stay under target limits (e.g. Discord 10 MB).
-const DefaultSafetyFactor = 0.96
+// DefaultSafetyFactor reserves ~9% headroom for MP4 muxing overhead and hardware VBR overshoot
+// so target-size clips (e.g. Discord Free 10 MB) never exceed the hard upload limit.
+const DefaultSafetyFactor = 0.91
 
-// ContainerOverheadFactor is the approximate muxing overhead when estimating final size from bitrate.
-const ContainerOverheadFactor = 1.03
+// ContainerOverheadFactor accounts for MP4 container overhead and typical VBR rate-control variance.
+const ContainerOverheadFactor = 1.05
 
 // MinVideoBitrateKbps is the minimum allowed video bitrate floor.
 const MinVideoBitrateKbps = 50

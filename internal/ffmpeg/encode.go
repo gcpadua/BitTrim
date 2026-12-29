@@ -106,14 +106,14 @@ func BuildEncodeArgs(req ExportRequest, caps Capabilities, videoBitrateKbps int,
 	// Codec & rate control
 	args = append(args, "-c:v", encoder)
 	br := fmt.Sprintf("%dk", videoBitrateKbps)
-	maxRate := fmt.Sprintf("%dk", int(math.Ceil(float64(videoBitrateKbps)*1.15)))
-	bufSize := fmt.Sprintf("%dk", videoBitrateKbps*2)
+	maxRate := fmt.Sprintf("%dk", int(math.Ceil(float64(videoBitrateKbps)*1.05)))
+	bufSize := fmt.Sprintf("%dk", int(math.Ceil(float64(videoBitrateKbps)*1.5)))
 
 	args = append(args, "-b:v", br)
 
 	switch {
 	case isVAAPI:
-		args = append(args, "-maxrate", maxRate, "-bufsize", bufSize)
+		args = append(args, "-rc_mode", "VBR", "-maxrate", maxRate, "-bufsize", bufSize)
 	case encoder == "libx264":
 		args = append(args, "-preset", "medium")
 		if pass == 0 {

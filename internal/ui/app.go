@@ -680,10 +680,16 @@ func (a *App) renderEditorScreen() {
 	imgui.BeginChildStrV("##ExportCard", imgui.NewVec2(0, 0), imgui.ChildFlagsBorders, 0)
 
 	if imgui.BeginTableV("##ExportOpts", 2, imgui.TableFlagsSizingStretchSame, imgui.NewVec2(0, 0), 0) {
+		// Row 1: Labels only (identical Y coordinate and baseline)
 		imgui.TableNextRow()
-
 		imgui.TableSetColumnIndex(0)
 		imgui.TextDisabled("Audio (AAC)")
+		imgui.TableSetColumnIndex(1)
+		imgui.TextDisabled("Resolution")
+
+		// Row 2: Combos only (identical Y coordinate and height)
+		imgui.TableNextRow()
+		imgui.TableSetColumnIndex(0)
 		imgui.SetNextItemWidth(-1)
 		if imgui.BeginCombo("##Audio", audioOptions[a.audioIdx].label) {
 			for i, opt := range audioOptions {
@@ -696,7 +702,6 @@ func (a *App) renderEditorScreen() {
 		}
 
 		imgui.TableSetColumnIndex(1)
-		imgui.TextDisabled("Resolution")
 		imgui.SetNextItemWidth(-1)
 		if imgui.BeginCombo("##Resolution", resOptions[a.resIdx].label) {
 			for i, opt := range resOptions {
