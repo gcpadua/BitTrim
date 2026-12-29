@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -14,7 +12,6 @@ import (
 	"github.com/AllenDang/cimgui-go/imgui"
 	"github.com/gcpadua/BitTrim/internal/ffmpeg"
 	"github.com/gcpadua/BitTrim/internal/mpv"
-	"github.com/ncruces/zenity"
 )
 
 type dragTarget int
@@ -45,16 +42,18 @@ type App struct {
 	glReady   bool
 
 	// Loaded video state
-	hasVideo    bool
-	videoInfo   ffmpeg.VideoInfo
-	duration    float64
-	currentTime float64
-	trimStart   float64
-	trimEnd     float64
-	loopTrim    bool
-	volume      float32
-	pendingDrop string
-	statusToast string
+	hasVideo     bool
+	videoInfo    ffmpeg.VideoInfo
+	duration     float64
+	currentTime  float64
+	trimStart    float64
+	trimEnd      float64
+	loopTrim     bool
+	volume       float32
+	pendingDrop  string
+	pendingSave  string
+	dialogActive bool
+	statusToast  string
 
 	// Timeline drag & seek throttle state
 	dragging     dragTarget
@@ -139,6 +138,10 @@ func NewApp() *App {
 
 // ApplyTheme configures bundled Roboto + Font Awesome 6 fonts and a sleek dark studio theme.
 func (a *App) ApplyTheme() {
+	// Disable multi-viewport OS windows (huge resize performance boost on Linux/Wayland/X11)
+	io := imgui.CurrentIO()
+	io.SetConfigFlags(io.ConfigFlags() &^ imgui.ConfigFlagsViewportsEnable)
+
 	a.loadFonts()
 
 	style := imgui.CurrentStyle()
@@ -179,7 +182,7 @@ func (a *App) ApplyTheme() {
 	style.SetColors(&colors)
 }
 
-// QueueDroppedFile is called from GLFW's file-drop callback.
+// QueueDroppedFile is called from GLFW's file-drop callback or async file dialog.
 func (a *App) QueueDroppedFile(path string) {
 	a.mu.Lock()
 	a.pendingDrop = path
@@ -211,13 +214,19 @@ func (a *App) ensureGL() {
 func (a *App) Render() {
 	a.ensureGL()
 
-	// Process dropped file on main thread
+	// Process async file open / drop / save results on main UI thread
 	a.mu.Lock()
 	dropped := a.pendingDrop
 	a.pendingDrop = ""
+	savePath := a.pendingSave
+	a.pendingSave = ""
 	a.mu.Unlock()
+
 	if dropped != "" {
 		a.loadVideo(dropped)
+	}
+	if savePath != "" {
+		a.beginExport(savePath)
 	}
 
 	// Poll mpv events & update cached playback time without blocking the UI thread
@@ -315,7 +324,7 @@ func (a *App) renderDropScreen() {
 	imgui.SetCursorPosX((cardW - btnW) * 0.5)
 	a.pushAccentButton()
 	if imgui.ButtonV(IconFolder+"  Selecionar Video", imgui.NewVec2(btnW, 44)) {
-		a.openFileDialog()
+		a.openFileDialogAsync()
 	}
 	a.popAccentButton()
 
@@ -334,10 +343,13 @@ func (a *App) renderDropScreen() {
 		imgui.PopStyleColor()
 	}
 
-	if a.statusToast != "" {
+	a.mu.Lock()
+	toast := a.statusToast
+	a.mu.Unlock()
+	if toast != "" {
 		imgui.Dummy(imgui.NewVec2(0, 8))
 		imgui.PushStyleColorVec4(imgui.ColText, imgui.NewVec4(0.98, 0.75, 0.14, 1.0))
-		centerText(IconWarning+"  "+a.statusToast, false)
+		centerText(IconWarning+"  "+toast, false)
 		imgui.PopStyleColor()
 	}
 
@@ -346,39 +358,62 @@ func (a *App) renderDropScreen() {
 
 func (a *App) renderEditorScreen() {
 	// ---- 1. TOP BAR ABOVE PLAYER: Open Another + File Info + Codec Selector ----
-	imgui.BeginChildStrV("##TopBar", imgui.NewVec2(0, 48), imgui.ChildFlagsBorders, imgui.WindowFlagsNoScrollbar)
+	imgui.BeginChildStrV("##TopBar", imgui.NewVec2(0, 50), imgui.ChildFlagsBorders, imgui.WindowFlagsNoScrollbar)
+	style := imgui.CurrentStyle()
+	padX := style.FramePadding().X
+	spX := style.ItemSpacing().X
+
+	// Compute exact width of right-aligned codec controls so nothing EVER clips off-screen
+	codecLbl := IconSliders + " Codec:"
+	btnH264 := a.codecLabel(ffmpeg.CodecH264, "H.264")
+	btnH265 := a.codecLabel(ffmpeg.CodecH265, "H.265")
+	btnAV1 := a.codecLabel(ffmpeg.CodecAV1, "AV1")
+	gpuLbl := IconBolt + " GPU"
+
+	rightGroupW := imgui.CalcTextSize(codecLbl).X + spX +
+		(imgui.CalcTextSize(btnH264).X + padX*2) + spX +
+		(imgui.CalcTextSize(btnH265).X + padX*2) + spX +
+		(imgui.CalcTextSize(btnAV1).X + padX*2) + spX +
+		(imgui.FrameHeight() + style.ItemInnerSpacing().X + imgui.CalcTextSize(gpuLbl).X) + 4
+
+	topTotalW := imgui.ContentRegionAvail().X
+	rightStartX := imgui.CursorPosX() + topTotalW - rightGroupW
+
 	if imgui.Button(IconArrowLeft + "  Trocar Video") {
-		a.openFileDialog()
+		a.openFileDialogAsync()
 	}
 	imgui.SameLine()
+
+	// Clip filename gracefully if space between left and right groups is tight
 	infoText := fmt.Sprintf("%s  (%dx%d · %s · %.1f MB)",
 		a.videoInfo.FileName, a.videoInfo.Width, a.videoInfo.Height,
 		strings.ToUpper(a.videoInfo.VideoCodec), a.videoInfo.FileSizeMB)
-	imgui.TextDisabled(infoText)
+	maxInfoW := rightStartX - imgui.CursorPosX() - 16
+	if maxInfoW > 60 {
+		infoText = fitText(infoText, maxInfoW)
+		imgui.TextDisabled(infoText)
+	}
 
-	// Right-aligned Codec Selector above the player
-	codecBarWidth := float32(470)
-	rightX := imgui.ContentRegionAvail().X + imgui.CursorPosX() - codecBarWidth
-	if rightX > imgui.CursorPosX()+12 {
+	if rightStartX > imgui.CursorPosX()+8 {
 		imgui.SameLine()
-		imgui.SetCursorPosX(rightX)
+		imgui.SetCursorPosX(rightStartX)
 	} else {
 		imgui.SameLine()
 	}
 
-	imgui.TextUnformatted(IconSliders + " Codec:")
+	imgui.TextUnformatted(codecLbl)
 	imgui.SameLine()
-	a.codecButton(ffmpeg.CodecH264, "H.264")
+	a.renderCodecButton(ffmpeg.CodecH264, btnH264)
 	imgui.SameLine()
-	a.codecButton(ffmpeg.CodecH265, "H.265")
+	a.renderCodecButton(ffmpeg.CodecH265, btnH265)
 	imgui.SameLine()
-	a.codecButton(ffmpeg.CodecAV1, "AV1")
+	a.renderCodecButton(ffmpeg.CodecAV1, btnAV1)
 	imgui.SameLine()
-	imgui.Checkbox(IconBolt+" GPU", &a.useHW)
+	imgui.Checkbox(gpuLbl, &a.useHW)
 	imgui.EndChild()
 
 	// ---- 2. VIDEO PLAYER + TIMELINE ----
-	deckHeight := float32(215)
+	deckHeight := float32(220)
 	avail := imgui.ContentRegionAvail()
 	playerAreaH := avail.Y - deckHeight - 10
 	if playerAreaH < 220 {
@@ -393,7 +428,7 @@ func (a *App) renderEditorScreen() {
 		vidBoxH = 120
 	}
 
-	// Calculate aspect-ratio-fitted video rect
+	// Calculate aspect-ratio-fitted display rect inside the player box
 	vidW := stageAvail.X
 	vidH := vidBoxH
 	if a.videoInfo.Width > 0 && a.videoInfo.Height > 0 {
@@ -405,12 +440,27 @@ func (a *App) renderEditorScreen() {
 		}
 	}
 
+	// Keep the OpenGL FBO at a FIXED resolution matching the video (max 1920x1080)
+	// so window resizing NEVER reallocates textures or stalls mpv!
+	fboW, fboH := a.videoInfo.Width, a.videoInfo.Height
+	if fboW <= 0 || fboH <= 0 {
+		fboW, fboH = 1280, 720
+	}
+	if fboW > 1920 {
+		fboH = int(math.Round(float64(fboH) * 1920.0 / float64(fboW)))
+		fboW = 1920
+	}
+	if fboH > 1080 {
+		fboW = int(math.Round(float64(fboW) * 1080.0 / float64(fboH)))
+		fboH = 1080
+	}
+
 	offsetX := (stageAvail.X - vidW) * 0.5
 	offsetY := (vidBoxH - vidH) * 0.5
 	cursorBefore := imgui.CursorPos()
 
 	if a.player != nil && a.glReady {
-		texID := a.player.RenderFrame(int(vidW), int(vidH))
+		texID := a.player.RenderFrame(fboW, fboH)
 		if texID != 0 {
 			imgui.SetCursorPos(imgui.NewVec2(cursorBefore.X+offsetX, cursorBefore.Y+offsetY))
 			imgui.Image(*imgui.NewTextureRefTextureID(imgui.TextureID(texID)), imgui.NewVec2(vidW, vidH))
@@ -469,8 +519,8 @@ func (a *App) renderEditorScreen() {
 	imgui.SameLine()
 	imgui.TextDisabled(IconVolume)
 	imgui.SameLine()
-	imgui.SetNextItemWidth(95)
-	if imgui.SliderFloat("##Vol", &a.volume, 0, 100) && a.player != nil {
+	imgui.SetNextItemWidth(90)
+	if imgui.SliderFloatV("##Vol", &a.volume, 0, 100, "%.0f%%", 0) && a.player != nil {
 		a.player.SetVolume(float64(a.volume))
 	}
 
@@ -483,7 +533,7 @@ func (a *App) renderEditorScreen() {
 	// ---- 3. BOTTOM CONTROL DECK: Lock Mode + Presets + Export ----
 	imgui.BeginChildStrV("##ControlDeck", imgui.NewVec2(0, 0), 0, imgui.WindowFlagsNoScrollbar)
 	deckAvail := imgui.ContentRegionAvail()
-	leftW := deckAvail.X * 0.62
+	leftW := deckAvail.X * 0.60
 
 	// Left card: Lock Size vs Lock Bitrate
 	imgui.BeginChildStrV("##LockCard", imgui.NewVec2(leftW, 0), imgui.ChildFlagsBorders, 0)
@@ -504,7 +554,11 @@ func (a *App) renderEditorScreen() {
 		presets := ffmpeg.DefaultPresets()
 		for i, p := range presets {
 			if i > 0 {
-				imgui.SameLine()
+				// Wrap automatically if window is narrow
+				nextW := imgui.CalcTextSize(p.Label).X + padX*2 + spX
+				if imgui.ContentRegionAvail().X > nextW {
+					imgui.SameLine()
+				}
 			}
 			active := a.selectedPreset == i
 			if active {
@@ -518,7 +572,10 @@ func (a *App) renderEditorScreen() {
 				a.popAccentButton()
 			}
 		}
-		imgui.SameLine()
+		customW := imgui.CalcTextSize("Custom").X + padX*2 + spX
+		if imgui.ContentRegionAvail().X > customW {
+			imgui.SameLine()
+		}
 		customActive := a.selectedPreset == len(presets)
 		if customActive {
 			a.pushAccentButton()
@@ -532,7 +589,7 @@ func (a *App) renderEditorScreen() {
 		}
 
 		if a.selectedPreset == len(presets) {
-			imgui.SetNextItemWidth(140)
+			imgui.SetNextItemWidth(130)
 			if imgui.InputDouble("Tamanho Alvo (MB)", &a.customSizeMB) {
 				if a.customSizeMB < 0.5 {
 					a.customSizeMB = 0.5
@@ -544,20 +601,28 @@ func (a *App) renderEditorScreen() {
 		res := ffmpeg.CalculateVideoBitrate(a.targetSizeMB, clipDur, effAudio)
 		imgui.Dummy(imgui.NewVec2(0, 8))
 		imgui.PushStyleColorVec4(imgui.ColText, imgui.NewVec4(0.36, 0.55, 1.0, 1.0))
-		imgui.TextUnformatted(fmt.Sprintf("%s  Tamanho Travado: %.1f MB   -->   Bitrate de Video (auto): %s",
+		imgui.TextWrapped(fmt.Sprintf("%s  Tamanho Travado: %.1f MB   -->   Bitrate de Video (auto): %s",
 			IconLock, a.targetSizeMB, formatBitrate(res.VideoBitrateKbps)))
 		imgui.PopStyleColor()
 
 		if res.LowQualityWarn || res.ImpossibleTarget {
 			imgui.PushStyleColorVec4(imgui.ColText, imgui.NewVec4(0.98, 0.75, 0.14, 1.0))
-			imgui.TextUnformatted(IconWarning + "  Bitrate muito baixo para esta duracao. Encurte o clipe ou reduza a resolucao.")
+			imgui.TextWrapped(IconWarning + "  Bitrate muito baixo para esta duracao. Encurte o clipe ou reduza a resolucao.")
 			imgui.PopStyleColor()
 		}
 	} else {
-		imgui.SetNextItemWidth(leftW * 0.55)
-		imgui.SliderInt("Bitrate (kbps)", &a.lockedBitrate, 200, 25000)
+		innerW := imgui.ContentRegionAvail().X
+		inputW := float32(130)
+		sliderW := innerW - inputW - spX
+		if sliderW < 120 {
+			sliderW = 120
+		}
+
+		imgui.TextDisabled("Bitrate de Video (kbps)")
+		imgui.SetNextItemWidth(sliderW)
+		imgui.SliderIntV("##BitrateSlider", &a.lockedBitrate, 200, 25000, "%d kbps", 0)
 		imgui.SameLine()
-		imgui.SetNextItemWidth(110)
+		imgui.SetNextItemWidth(inputW)
 		if imgui.InputInt("##ExactBitrate", &a.lockedBitrate) {
 			if a.lockedBitrate < 50 {
 				a.lockedBitrate = 50
@@ -567,18 +632,37 @@ func (a *App) renderEditorScreen() {
 		estMB := ffmpeg.EstimateFileSizeMB(int(a.lockedBitrate), effAudio, clipDur)
 		imgui.Dummy(imgui.NewVec2(0, 10))
 		imgui.PushStyleColorVec4(imgui.ColText, imgui.NewVec4(0.36, 0.55, 1.0, 1.0))
-		imgui.TextUnformatted(fmt.Sprintf("%s  Bitrate Travado: %s   -->   Tamanho Estimado: %.2f MB",
+		imgui.TextWrapped(fmt.Sprintf("%s  Bitrate Travado: %s   -->   Tamanho Estimado: %.2f MB",
 			IconGauge, formatBitrate(int(a.lockedBitrate)), estMB))
+		imgui.PopStyleColor()
+	}
+
+	a.mu.Lock()
+	toast := a.statusToast
+	a.mu.Unlock()
+	if toast != "" {
+		imgui.Dummy(imgui.NewVec2(0, 4))
+		imgui.PushStyleColorVec4(imgui.ColText, imgui.NewVec4(0.98, 0.75, 0.14, 1.0))
+		imgui.TextWrapped(IconWarning + "  " + toast)
 		imgui.PopStyleColor()
 	}
 	imgui.EndChild()
 
-	// Right card: Audio, Resolution, Encoder Summary, Export Button
+	// Right card: Audio, Resolution (side-by-side with labels ABOVE so zero clipping!), Encoder Summary, Export Button
 	imgui.SameLine()
 	imgui.BeginChildStrV("##ExportCard", imgui.NewVec2(0, 0), imgui.ChildFlagsBorders, 0)
 
-	imgui.SetNextItemWidth(-1)
-	if imgui.BeginCombo("Audio", audioOptions[a.audioIdx].label) {
+	expAvailW := imgui.ContentRegionAvail().X
+	colW := (expAvailW - spX) * 0.5
+	if colW < 90 {
+		colW = 90
+	}
+
+	// Two clean columns for Audio & Resolucao (labels above, combos use ## hidden IDs)
+	imgui.BeginGroup()
+	imgui.TextDisabled("Audio (AAC)")
+	imgui.SetNextItemWidth(colW)
+	if imgui.BeginCombo("##Audio", audioOptions[a.audioIdx].label) {
 		for i, opt := range audioOptions {
 			sel := int32(i) == a.audioIdx
 			if imgui.SelectableBoolV(opt.label, sel, 0, imgui.NewVec2(0, 0)) {
@@ -587,9 +671,14 @@ func (a *App) renderEditorScreen() {
 		}
 		imgui.EndCombo()
 	}
+	imgui.EndGroup()
 
-	imgui.SetNextItemWidth(-1)
-	if imgui.BeginCombo("Resolucao", resOptions[a.resIdx].label) {
+	imgui.SameLine()
+
+	imgui.BeginGroup()
+	imgui.TextDisabled("Resolucao")
+	imgui.SetNextItemWidth(colW)
+	if imgui.BeginCombo("##Resolucao", resOptions[a.resIdx].label) {
 		for i, opt := range resOptions {
 			sel := int32(i) == a.resIdx
 			if imgui.SelectableBoolV(opt.label, sel, 0, imgui.NewVec2(0, 0)) {
@@ -598,7 +687,9 @@ func (a *App) renderEditorScreen() {
 		}
 		imgui.EndCombo()
 	}
+	imgui.EndGroup()
 
+	imgui.Dummy(imgui.NewVec2(0, 4))
 	hwMode := ffmpeg.HWSoftware
 	if a.useHW {
 		hwMode = ffmpeg.HWAuto
@@ -617,7 +708,7 @@ func (a *App) renderEditorScreen() {
 	imgui.Dummy(imgui.NewVec2(0, 8))
 	a.pushAccentButton()
 	if imgui.ButtonV(IconDownload+"  Exportar Video", imgui.NewVec2(-1, 42)) {
-		a.startExportFlow()
+		a.openSaveDialogAsync()
 	}
 	a.popAccentButton()
 
@@ -664,7 +755,6 @@ func (a *App) renderTimeline() {
 	// Start dragging
 	if isHovered && imgui.IsMouseClickedBool(0) {
 		if overStart && overEnd {
-			// Pick whichever handle is closer
 			if math.Abs(float64(mouseX-(startX-handleW*0.5))) <= math.Abs(float64(mouseX-(endX+handleW*0.5))) {
 				a.dragging = dragStart
 			} else {
@@ -705,7 +795,7 @@ func (a *App) renderTimeline() {
 			targetSeek = t
 		}
 
-		// Throttle fast keyframe seeks while dragging so UI stays locked at 60–144 FPS
+		// Throttle fast keyframe seeks while dragging so UI stays locked at monitor refresh rate
 		if a.player != nil && time.Since(a.lastSeekTime) >= 35*time.Millisecond {
 			a.player.SeekFast(targetSeek)
 			a.lastSeekTime = time.Now()
@@ -876,30 +966,73 @@ func (a *App) togglePlay() {
 	}
 }
 
-func (a *App) openFileDialog() {
-	path, err := zenity.SelectFile(
-		zenity.Title("Selecionar Video"),
-		zenity.FileFilters{
-			{
-				Name:     "Videos (*.mp4, *.mkv, *.mov, *.webm, *.avi, *.m4v, *.ts, *.flv)",
-				Patterns: []string{"*.mp4", "*.mkv", "*.mov", "*.webm", "*.avi", "*.m4v", "*.ts", "*.flv", "*.wmv"},
-			},
-		},
-	)
-	if err != nil || path == "" {
+// openFileDialogAsync launches the native OS file picker without freezing the OpenGL UI loop.
+func (a *App) openFileDialogAsync() {
+	a.mu.Lock()
+	if a.dialogActive {
+		a.mu.Unlock()
 		return
 	}
-	a.loadVideo(path)
+	a.dialogActive = true
+	a.statusToast = ""
+	a.mu.Unlock()
+
+	go func() {
+		path, err := pickVideoFile()
+		a.mu.Lock()
+		a.dialogActive = false
+		if err != nil {
+			a.statusToast = "Erro no seletor de arquivos: " + err.Error()
+		} else if path != "" {
+			a.pendingDrop = path
+		}
+		a.mu.Unlock()
+	}()
+}
+
+// openSaveDialogAsync launches the native OS save picker without freezing the OpenGL UI loop.
+func (a *App) openSaveDialogAsync() {
+	if !a.hasVideo || a.binsErr != nil {
+		return
+	}
+	a.mu.Lock()
+	if a.dialogActive {
+		a.mu.Unlock()
+		return
+	}
+	a.dialogActive = true
+	a.statusToast = ""
+	a.mu.Unlock()
+
+	dir := filepath.Dir(a.videoInfo.Path)
+	base := strings.TrimSuffix(filepath.Base(a.videoInfo.Path), filepath.Ext(a.videoInfo.Path))
+	defaultPath := filepath.Join(dir, fmt.Sprintf("%s_trimmed_%s.mp4", base, a.codec))
+
+	go func() {
+		outPath, err := pickSaveFile(defaultPath)
+		a.mu.Lock()
+		a.dialogActive = false
+		if err != nil {
+			a.statusToast = "Erro ao abrir dialogo de salvar: " + err.Error()
+		} else if outPath != "" {
+			a.pendingSave = outPath
+		}
+		a.mu.Unlock()
+	}()
 }
 
 func (a *App) loadVideo(path string) {
 	if a.binsErr != nil {
+		a.mu.Lock()
 		a.statusToast = "FFmpeg nao encontrado: " + a.binsErr.Error()
+		a.mu.Unlock()
 		return
 	}
 	info, err := ffmpeg.ProbeVideo(context.Background(), a.bins, path)
 	if err != nil {
+		a.mu.Lock()
 		a.statusToast = "Erro ao abrir video: " + err.Error()
+		a.mu.Unlock()
 		return
 	}
 
@@ -909,7 +1042,9 @@ func (a *App) loadVideo(path string) {
 	a.trimEnd = info.Duration
 	a.currentTime = 0
 	a.hasVideo = true
+	a.mu.Lock()
 	a.statusToast = ""
+	a.mu.Unlock()
 
 	if !info.HasAudio {
 		a.audioIdx = 4 // Mute
@@ -929,25 +1064,8 @@ func (a *App) loadVideo(path string) {
 	}
 }
 
-func (a *App) startExportFlow() {
+func (a *App) beginExport(outPath string) {
 	if !a.hasVideo || a.binsErr != nil {
-		return
-	}
-
-	dir := filepath.Dir(a.videoInfo.Path)
-	base := strings.TrimSuffix(filepath.Base(a.videoInfo.Path), filepath.Ext(a.videoInfo.Path))
-	defaultPath := filepath.Join(dir, fmt.Sprintf("%s_trimmed_%s.mp4", base, a.codec))
-
-	outPath, err := zenity.SelectFileSave(
-		zenity.Title("Salvar Video Exportado"),
-		zenity.Filename(defaultPath),
-		zenity.ConfirmOverwrite(),
-		zenity.FileFilters{
-			{Name: "MP4 Video (*.mp4)", Patterns: []string{"*.mp4"}},
-			{Name: "Matroska Video (*.mkv)", Patterns: []string{"*.mkv"}},
-		},
-	)
-	if err != nil || outPath == "" {
 		return
 	}
 
@@ -1019,7 +1137,7 @@ func (a *App) effectiveAudioKbps() int {
 	return audioOptions[a.audioIdx].kbps
 }
 
-func (a *App) codecButton(c ffmpeg.Codec, name string) {
+func (a *App) codecLabel(c ffmpeg.Codec, name string) string {
 	cs := a.caps.Codecs[c]
 	icon := IconMicrochip
 	tag := "CPU"
@@ -1027,7 +1145,10 @@ func (a *App) codecButton(c ffmpeg.Codec, name string) {
 		icon = IconBolt
 		tag = cs.HWLabel
 	}
-	label := fmt.Sprintf("%s %s (%s)", icon, name, tag)
+	return fmt.Sprintf("%s %s (%s)", icon, name, tag)
+}
+
+func (a *App) renderCodecButton(c ffmpeg.Codec, label string) {
 	active := a.codec == c
 	if active {
 		a.pushAccentButton()
@@ -1081,6 +1202,21 @@ func (a *App) systemStatusText() string {
 	return fmt.Sprintf("FFmpeg (%s) + libmpv prontos  ·  GPU: %s", a.caps.FFmpegSource, hwText)
 }
 
+func fitText(s string, maxW float32) string {
+	if imgui.CalcTextSize(s).X <= maxW {
+		return s
+	}
+	runes := []rune(s)
+	for len(runes) > 4 {
+		runes = runes[:len(runes)-1]
+		cand := string(runes) + "..."
+		if imgui.CalcTextSize(cand).X <= maxW {
+			return cand
+		}
+	}
+	return "..."
+}
+
 func colU32(r, g, b, a float32) uint32 {
 	return imgui.ColorConvertFloat4ToU32(imgui.NewVec4(r, g, b, a))
 }
@@ -1103,16 +1239,4 @@ func formatBitrate(kbps int) string {
 		return fmt.Sprintf("%.2f Mbps (%d kbps)", float64(kbps)/1000.0, kbps)
 	}
 	return fmt.Sprintf("%d kbps", kbps)
-}
-
-func openInFileManager(filePath string) {
-	dir := filepath.Dir(filePath)
-	switch runtime.GOOS {
-	case "windows":
-		_ = exec.Command("explorer", "/select,", filePath).Start()
-	case "darwin":
-		_ = exec.Command("open", "-R", filePath).Start()
-	default:
-		_ = exec.Command("xdg-open", dir).Start()
-	}
 }
