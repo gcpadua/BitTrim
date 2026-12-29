@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BitTrim</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app" style="--wails-drop-target: drop;">
+
+    <!-- SCREEN 1: DROP / SELECT VIDEO -->
+    <section id="drop-screen" class="screen active">
+      <div class="drop-card" id="drop-zone" style="--wails-drop-target: drop;">
+        <div class="brand-badge">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="4" width="20" height="16" rx="3"></rect>
+            <polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"></polygon>
+          </svg>
+          <span>BitTrim</span>
+        </div>
+
+        <div class="drop-icon">
+          <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="17 8 12 3 7 8"/>
+            <line x1="12" y1="3" x2="12" y2="15"/>
+          </svg>
+        </div>
+
+        <h1>Arraste seu vídeo aqui</h1>
+        <p class="subtitle">ou clique para selecionar um arquivo do computador</p>
+
+        <button id="btn-select-video" class="btn btn-primary btn-lg">
+          Selecionar Vídeo
+        </button>
+
+        <div class="supported-formats">
+          MP4 · MKV · MOV · WEBM · AVI · H.264 · H.265 · AV1
+        </div>
+
+        <div id="system-status" class="system-status">
+          Verificando FFmpeg e aceleração de hardware...
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: EDITOR / PLAYER -->
+    <section id="editor-screen" class="screen">
+
+      <!-- TOP BAR ABOVE PLAYER: Codec Selector + HW Accel + Open Another -->
+      <header class="top-bar">
+        <div class="top-left">
+          <button id="btn-open-another" class="btn btn-ghost btn-sm" title="Abrir outro vídeo">
+            ← Trocar Vídeo
+          </button>
+          <div class="file-meta">
+            <span id="file-name" class="file-name">video.mp4</span>
+            <span id="file-details" class="file-details">1920×1080 · 00:00 · 0 MB</span>
+          </div>
+        </div>
+
+        <!-- CODEC SELECTOR ABOVE PLAYER -->
+        <div class="codec-bar" role="group" aria-label="Selecionar Codec">
+          <span class="bar-label">Codec:</span>
+          <div class="segmented" id="codec-selector">
+            <button class="seg-btn active" data-codec="h264">
+              <span>H.264</span>
+              <span class="hw-pill" id="pill-h264">CPU</span>
+            </button>
+            <button class="seg-btn" data-codec="h265">
+              <span>H.265</span>
+              <span class="hw-pill" id="pill-h265">CPU</span>
+            </button>
+            <button class="seg-btn" data-codec="av1">
+              <span>AV1</span>
+              <span class="hw-pill" id="pill-av1">CPU</span>
+            </button>
+          </div>
+
+          <label class="hw-toggle" title="Usar aceleração por GPU (VAAPI no Linux / NVENC·QSV·AMF no Windows) quando disponível">
+            <input type="checkbox" id="chk-hw-accel" checked />
+            <span id="hw-toggle-label">GPU</span>
+          </label>
+        </div>
+      </header>
+
+      <!-- MAIN WORKSPACE: Player + Timeline on Left/Top, Controls on Bottom -->
+      <main class="workspace">
+        <!-- VIDEO PLAYER -->
+        <div class="player-stage">
+          <div class="video-wrapper">
+            <video id="video-player" preload="metadata"></video>
+            <div id="preview-overlay" class="preview-overlay hidden">
+              <div class="spinner"></div>
+              <span id="preview-overlay-text">Gerando preview compatível...</span>
+            </div>
+          </div>
+
+          <!-- PLAYER TRANSPORT CONTROLS -->
+          <div class="transport-bar">
+            <div class="transport-left">
+              <button id="btn-play" class="btn btn-icon" title="Play / Pause (Espaço)">▶</button>
+              <button id="btn-set-in" class="btn btn-ghost btn-xs" title="Definir Início no cursor ([)">[ Início</button>
+              <button id="btn-set-out" class="btn btn-ghost btn-xs" title="Definir Fim no cursor (])">Fim ]</button>
+              <label class="loop-toggle" title="Repetir apenas dentro do trecho cortado">
+                <input type="checkbox" id="chk-loop-trim" checked />
+                <span>Loop no corte</span>
+              </label>
+            </div>
+
+            <div class="time-readout">
+              <span id="current-time">00:00.0</span>
+              <span class="sep">/</span>
+              <span id="total-time">00:00.0</span>
+              <span class="clip-badge">Clipe: <strong id="clip-duration">00:00.0</strong></span>
+            </div>
+
+            <div class="transport-right">
+              <span class="vol-icon">🔊</span>
+              <input type="range" id="volume-slider" min="0" max="1" step="0.05" value="1" />
+            </div>
+          </div>
+
+          <!-- DUAL-HANDLE TRIM TIMELINE -->
+          <div class="timeline-section">
+            <div class="timeline-track" id="timeline-track">
+              <div class="timeline-thumbs" id="timeline-thumbs"></div>
+              <div class="trim-dim trim-dim-left" id="trim-dim-left"></div>
+              <div class="trim-dim trim-dim-right" id="trim-dim-right"></div>
+              <div class="trim-selection" id="trim-selection"></div>
+
+              <!-- START HANDLE BAR -->
+              <div class="trim-handle trim-handle-start" id="handle-start" title="Arraste para ajustar o início do corte">
+                <div class="handle-grip"></div>
+                <div class="handle-tooltip" id="tooltip-start">00:00.0</div>
+              </div>
+
+              <!-- END HANDLE BAR -->
+              <div class="trim-handle trim-handle-end" id="handle-end" title="Arraste para ajustar o fim do corte">
+                <div class="handle-grip"></div>
+                <div class="handle-tooltip" id="tooltip-end">00:00.0</div>
+              </div>
+
+              <!-- PLAYHEAD -->
+              <div class="playhead" id="playhead">
+                <div class="playhead-head"></div>
+              </div>
+            </div>
+
+            <div class="trim-inputs-row">
+              <div class="time-input-group">
+                <label for="input-start">Início</label>
+                <input type="text" id="input-start" value="00:00.0" />
+              </div>
+              <div class="trim-hint">Arraste as barras azuis para definir o início e o fim do clipe</div>
+              <div class="time-input-group">
+                <label for="input-end">Fim</label>
+                <input type="text" id="input-end" value="00:00.0" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- BOTTOM CONTROL DECK: LOCK MODE + PRESETS + EXPORT -->
+        <section class="control-deck">
+          <!-- LOCK MODE SELECTOR -->
+          <div class="deck-card lock-card">
+            <div class="card-header">
+              <span class="card-title">Modo de Controle</span>
+              <div class="segmented segmented-sm" id="lock-mode-selector">
+                <button class="seg-btn active" data-mode="size">🔒 Travar Tamanho</button>
+                <button class="seg-btn" data-mode="bitrate">🔒 Travar Bitrate</button>
+              </div>
+            </div>
+
+            <!-- PANEL A: LOCK FILE SIZE -->
+            <div id="panel-lock-size" class="mode-panel active">
+              <div class="presets-row" id="size-presets">
+                <button class="preset-btn active" data-mb="10">Discord Free<small>10 MB</small></button>
+                <button class="preset-btn" data-mb="20">20 MB</button>
+                <button class="preset-btn" data-mb="50">50 MB</button>
+                <button class="preset-btn" data-mb="100">100 MB</button>
+                <button class="preset-btn" data-mb="500">Discord Nitro<small>500 MB</small></button>
+                <button class="preset-btn" data-mb="custom">Custom</button>
+              </div>
+
+              <div class="custom-size-row hidden" id="custom-size-row">
+                <label for="input-custom-mb">Tamanho alvo (MB):</label>
+                <input type="number" id="input-custom-mb" min="0.5" max="10000" step="0.5" value="25" />
+                <span>MB</span>
+              </div>
+
+              <div class="live-metric">
+                <div class="metric-box">
+                  <span class="metric-label">Tamanho Travado</span>
+                  <strong class="metric-value accent" id="display-locked-size">10.0 MB</strong>
+                </div>
+                <div class="metric-arrow">→</div>
+                <div class="metric-box">
+                  <span class="metric-label">Bitrate de Vídeo (automático)</span>
+                  <strong class="metric-value" id="display-calc-bitrate">0 kbps</strong>
+                </div>
+              </div>
+              <div id="bitrate-warning" class="warning-banner hidden">
+                ⚠ Bitrate muito baixo para esta duração. Tente encurtar o clipe ou reduzir a resolução.
+              </div>
+            </div>
+
+            <!-- PANEL B: LOCK BITRATE -->
+            <div id="panel-lock-bitrate" class="mode-panel">
+              <div class="bitrate-control-row">
+                <label for="slider-bitrate">Bitrate de Vídeo:</label>
+                <input type="range" id="slider-bitrate" min="200" max="25000" step="100" value="3000" />
+                <div class="bitrate-num-wrap">
+                  <input type="number" id="input-bitrate" min="100" max="100000" step="100" value="3000" />
+                  <span>kbps</span>
+                </div>
+              </div>
+
+              <div class="live-metric">
+                <div class="metric-box">
+                  <span class="metric-label">Bitrate Travado</span>
+                  <strong class="metric-value accent" id="display-locked-bitrate">3000 kbps</strong>
+                </div>
+                <div class="metric-arrow">→</div>
+                <div class="metric-box">
+                  <span class="metric-label">Tamanho Estimado (dinâmico)</span>
+                  <strong class="metric-value" id="display-est-size">0.0 MB</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- RIGHT CARD: AUDIO + RESOLUTION + EXPORT -->
+          <div class="deck-card export-card">
+            <div class="options-grid">
+              <div class="field">
+                <label for="select-audio">Áudio (AAC)</label>
+                <select id="select-audio">
+                  <option value="192">192 kbps (Alta)</option>
+                  <option value="128" selected>128 kbps (Padrão)</option>
+                  <option value="96">96 kbps (Compacto)</option>
+                  <option value="64">64 kbps (Voz)</option>
+                  <option value="0">Sem áudio (Mudo)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="select-resolution">Resolução</label>
+                <select id="select-resolution">
+                  <option value="0" selected>Original</option>
+                  <option value="1080">1080p (máx)</option>
+                  <option value="720">720p (máx)</option>
+                  <option value="480">480p (máx)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="encoder-summary" id="encoder-summary">
+              Encoder: <strong>libx264</strong>
+            </div>
+
+            <button id="btn-export" class="btn btn-primary btn-export">
+              Exportar Vídeo
+            </button>
+          </div>
+        </section>
+      </main>
+    </section>
+
+    <!-- EXPORT PROGRESS MODAL -->
+    <div id="export-modal" class="modal hidden">
+      <div class="modal-card">
+        <h2 id="modal-title">Exportando Vídeo...</h2>
+        <p id="modal-subtitle" class="modal-sub">Preparando FFmpeg...</p>
+
+        <div class="progress-bar-wrap">
+          <div class="progress-bar-fill" id="progress-fill" style="width: 0%"></div>
+        </div>
+        <div class="progress-meta">
+          <span id="progress-pct">0%</span>
+          <span id="progress-speed"></span>
+        </div>
+
+        <div id="modal-actions-running" class="modal-actions">
+          <button id="btn-cancel-export" class="btn btn-danger">Cancelar</button>
+        </div>
+
+        <div id="modal-actions-done" class="modal-actions hidden">
+          <button id="btn-open-folder" class="btn btn-primary">Abrir Pasta</button>
+          <button id="btn-close-modal" class="btn btn-ghost">Fechar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TOAST -->
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

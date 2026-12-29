@@ -1,0 +1,50 @@
+package ffmpeg
+
+import (
+	"math"
+	"testing"
+)
+
+func TestCalculateVideoBitrate_DiscordFree(t *testing.T) {
+	// 10 MB target, 30s clip, 128 kbps audio
+	res := CalculateVideoBitrate(10.0, 30.0, 128)
+	if res.VideoBitrateKbps <= 2000 || res.VideoBitrateKbps >= 2800 {
+		t.Fatalf("unexpected video bitrate for 10MB/30s: got %d kbps", res.VideoBitrateKbps)
+	}
+	if res.EstimatedSizeMB > 10.5 || res.EstimatedSizeMB < 9.0 {
+		t.Fatalf("expected estimated size near 10MB, got %.2f MB", res.EstimatedSizeMB)
+	}
+	if res.LowQualityWarn || res.ImpossibleTarget {
+		t.Fatalf("should not warn on 10MB/30s: %+v", res)
+	}
+
+	// Doubling clip duration should roughly halve video bitrate (Lock Size behavior)
+	resLong := CalculateVideoBitrate(10.0, 60.0, 128)
+	if resLong.VideoBitrateKbps >= res.VideoBitrateKbps {
+		t.Fatalf("longer clip must yield lower bitrate: 30s=%d, 60s=%d", res.VideoBitrateKbps, resLong.VideoBitrateKbps)
+	}
+}
+
+func TestEstimateFileSizeMB_LockBitrate(t *testing.T) {
+	// 4000 kbps video + 128 kbps audio for 10s vs 20s
+	s10 := EstimateFileSizeMB(4000, 128, 10.0)
+	s20 := EstimateFileSizeMB(4000, 128, 20.0)
+
+	if s10 <= 4.5 || s10 >= 6.0 {
+		t.Fatalf("unexpected 10s size: %.2f MB", s10)
+	}
+	if math.Abs(s20-2*s10) > 0.05 {
+		t.Fatalf("doubling duration should double estimated size: 10s=%.2f, 20s=%.2f", s10, s20)
+	}
+}
+
+func TestCalculateVideoBitrate_LowBitrateWarning(t *testing.T) {
+	// 1 MB target for 120s clip -> very low bitrate
+	res := CalculateVideoBitrate(1.0, 120.0, 128)
+	if !res.LowQualityWarn || !res.ImpossibleTarget {
+		t.Fatalf("expected low quality and impossible target warnings, got %+v", res)
+	}
+	if res.VideoBitrateKbps != MinVideoBitrateKbps {
+		t.Fatalf("expected floor %d, got %d", MinVideoBitrateKbps, res.VideoBitrateKbps)
+	}
+}

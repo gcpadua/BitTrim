@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BitTrim
+Comment=Trim and compress videos to target file size or bitrate (H.264, H.265, AV1)
+Exec=BitTrim %F
+Icon=bittrim
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/webm;video/x-msvideo;
+Terminal=false
