@@ -97,3 +97,23 @@ func EstimateFileSizeMB(videoBitrateKbps, audioBitrateKbps int, durationSec floa
 	mb := bytesWithOverhead / (1024.0 * 1024.0)
 	return math.Round(mb*100) / 100
 }
+
+// MaxProportionalSizeMB returns the maximum meaningful target file size for a trimmed clip:
+// it never exceeds the original source file size, and scales proportionally with clipDuration / totalDuration.
+func MaxProportionalSizeMB(sourceSizeMB, totalDurationSec, clipDurationSec float64) float64 {
+	if sourceSizeMB <= 0 {
+		return 0
+	}
+	if totalDurationSec <= 0 || clipDurationSec <= 0 {
+		return math.Round(sourceSizeMB*100) / 100
+	}
+	ratio := clipDurationSec / totalDurationSec
+	if ratio > 1.0 {
+		ratio = 1.0
+	}
+	maxMB := sourceSizeMB * ratio
+	if maxMB < 0.1 {
+		maxMB = 0.1
+	}
+	return math.Round(maxMB*100) / 100
+}

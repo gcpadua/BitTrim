@@ -562,6 +562,8 @@ func (a *App) renderEditorScreen() {
 	effAudio := a.effectiveAudioKbps()
 	if a.lockMode == "size" {
 		presets := ffmpeg.DefaultPresets()
+		effTargetMB, maxClipMB, wasCapped := a.effectiveTargetSizeMB(clipDur)
+
 		for i, p := range presets {
 			if i > 0 {
 				nextW := imgui.CalcTextSize(p.Label).X + padX*2 + spX
@@ -569,7 +571,9 @@ func (a *App) renderEditorScreen() {
 					imgui.SameLine()
 				}
 			}
-			active := a.selectedPreset == i
+			disabled := maxClipMB > 0 && p.SizeMB > maxClipMB
+			active := a.selectedPreset == i && !disabled
+			imgui.BeginDisabledV(disabled)
 			if active {
 				a.pushAccentButton()
 			}
@@ -580,17 +584,21 @@ func (a *App) renderEditorScreen() {
 			if active {
 				a.popAccentButton()
 			}
+			imgui.EndDisabled()
 		}
 		customW := imgui.CalcTextSize("Custom").X + padX*2 + spX
 		if imgui.ContentRegionAvail().X > customW {
 			imgui.SameLine()
 		}
-		customActive := a.selectedPreset == len(presets)
+		customActive := a.selectedPreset == len(presets) || wasCapped
 		if customActive {
 			a.pushAccentButton()
 		}
 		if imgui.Button("Custom") {
 			a.selectedPreset = len(presets)
+			if maxClipMB > 0 && a.customSizeMB > maxClipMB {
+				a.customSizeMB = maxClipMB
+			}
 			a.targetSizeMB = a.customSizeMB
 		}
 		if customActive {
@@ -598,20 +606,35 @@ func (a *App) renderEditorScreen() {
 		}
 
 		if a.selectedPreset == len(presets) {
+			if maxClipMB > 0 && a.customSizeMB > maxClipMB {
+				a.customSizeMB = maxClipMB
+				a.targetSizeMB = maxClipMB
+			}
 			imgui.SetNextItemWidth(130)
-			if imgui.InputDouble("Target Size (MB)", &a.customSizeMB) {
-				if a.customSizeMB < 0.5 {
-					a.customSizeMB = 0.5
+			customLbl := fmt.Sprintf("Target Size (MB)  ·  Max for clip: %.2f MB", maxClipMB)
+			if imgui.InputDouble(customLbl, &a.customSizeMB) {
+				if a.customSizeMB < 0.1 {
+					a.customSizeMB = 0.1
+				}
+				if maxClipMB > 0 && a.customSizeMB > maxClipMB {
+					a.customSizeMB = maxClipMB
 				}
 				a.targetSizeMB = a.customSizeMB
 			}
 		}
 
-		res := ffmpeg.CalculateVideoBitrate(a.targetSizeMB, clipDur, effAudio)
+		effTargetMB, maxClipMB, wasCapped = a.effectiveTargetSizeMB(clipDur)
+		res := ffmpeg.CalculateVideoBitrate(effTargetMB, clipDur, effAudio)
 		imgui.Dummy(imgui.NewVec2(0, 8))
 		imgui.PushStyleColorVec4(imgui.ColText, imgui.NewVec4(0.36, 0.55, 1.0, 1.0))
-		imgui.TextWrapped(fmt.Sprintf("%s  Locked Size: %.1f MB   -->   Video Bitrate (auto): %s",
-			IconLock, a.targetSizeMB, formatBitrate(res.VideoBitrateKbps)))
+		capNote := ""
+		if wasCapped {
+			capNote = " (capped to clip max)"
+		} else if maxClipMB > 0 {
+			capNote = fmt.Sprintf(" (max %.2f MB)", maxClipMB)
+		}
+		imgui.TextWrapped(fmt.Sprintf("%s  Locked Size: %.2f MB%s   -->   Video Bitrate (auto): %s",
+			IconLock, effTargetMB, capNote, formatBitrate(res.VideoBitrateKbps)))
 		imgui.PopStyleColor()
 
 		if res.LowQualityWarn || res.ImpossibleTarget {
@@ -1103,6 +1126,14 @@ func (a *App) loadVideo(path string) {
 		a.lockedBitrate = 3000
 	}
 
+	// Ensure initial Lock Size target never exceeds the source file size
+	if info.FileSizeMB > 0 && a.targetSizeMB > info.FileSizeMB {
+		maxMB := ffmpeg.MaxProportionalSizeMB(info.FileSizeMB, info.Duration, info.Duration)
+		a.selectedPreset = len(ffmpeg.DefaultPresets()) // Custom
+		a.customSizeMB = maxMB
+		a.targetSizeMB = maxMB
+	}
+
 	if a.player != nil {
 		_ = a.player.LoadFile(path)
 	}
@@ -1122,6 +1153,9 @@ func (a *App) beginExport(outPath string) {
 		hwMode = ffmpeg.HWAuto
 	}
 
+	clipDur := math.Max(0.05, a.trimEnd-a.trimStart)
+	effTargetMB, _, _ := a.effectiveTargetSizeMB(clipDur)
+
 	req := ffmpeg.ExportRequest{
 		InputPath:        a.videoInfo.Path,
 		OutputPath:       outPath,
@@ -1130,7 +1164,7 @@ func (a *App) beginExport(outPath string) {
 		Codec:            a.codec,
 		HWAccel:          hwMode,
 		LockMode:         a.lockMode,
-		TargetSizeMB:     a.targetSizeMB,
+		TargetSizeMB:     effTargetMB,
 		VideoBitrateKbps: int(a.lockedBitrate),
 		AudioBitrateKbps: a.effectiveAudioKbps(),
 		MaxHeight:        resOptions[a.resIdx].height,
@@ -1179,6 +1213,21 @@ func (a *App) effectiveAudioKbps() int {
 		return 0
 	}
 	return audioOptions[a.audioIdx].kbps
+}
+
+// effectiveTargetSizeMB returns the target size capped to the proportional source max
+// (sourceFileSizeMB * clipDuration / totalDuration), never exceeding the original file size.
+func (a *App) effectiveTargetSizeMB(clipDur float64) (effectiveMB float64, maxMB float64, capped bool) {
+	maxMB = ffmpeg.MaxProportionalSizeMB(a.videoInfo.FileSizeMB, a.duration, clipDur)
+	effectiveMB = a.targetSizeMB
+	if maxMB > 0 && effectiveMB > maxMB {
+		effectiveMB = maxMB
+		capped = true
+	}
+	if effectiveMB < 0.1 {
+		effectiveMB = 0.1
+	}
+	return effectiveMB, maxMB, capped
 }
 
 func (a *App) codecLabel(c ffmpeg.Codec, name string) string {

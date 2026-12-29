@@ -48,3 +48,22 @@ func TestCalculateVideoBitrate_LowBitrateWarning(t *testing.T) {
 		t.Fatalf("expected floor %d, got %d", MinVideoBitrateKbps, res.VideoBitrateKbps)
 	}
 }
+
+func TestMaxProportionalSizeMB(t *testing.T) {
+	// Full clip (90s of 90s, 90 MB source) -> 90 MB
+	if got := MaxProportionalSizeMB(90.0, 90.0, 90.0); got != 90.0 {
+		t.Fatalf("full clip: expected 90.0, got %.2f", got)
+	}
+	// Half clip (45s of 90s, 90 MB source) -> 45 MB
+	if got := MaxProportionalSizeMB(90.0, 90.0, 45.0); got != 45.0 {
+		t.Fatalf("half clip: expected 45.0, got %.2f", got)
+	}
+	// One-third clip (30s of 90s, 90 MB source) -> 30 MB
+	if got := MaxProportionalSizeMB(90.0, 90.0, 30.0); got != 30.0 {
+		t.Fatalf("one-third clip: expected 30.0, got %.2f", got)
+	}
+	// Clip duration > total duration must never exceed source size
+	if got := MaxProportionalSizeMB(90.0, 90.0, 120.0); got != 90.0 {
+		t.Fatalf("clamped full clip: expected 90.0, got %.2f", got)
+	}
+}
