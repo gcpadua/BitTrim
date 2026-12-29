@@ -675,45 +675,41 @@ func (a *App) renderEditorScreen() {
 	}
 	imgui.EndChild()
 
-	// Right card: Audio, Resolution (side-by-side with labels above), Encoder Summary, Export Button
+	// Right card: Audio & Resolution in a pixel-aligned 2-column table, Encoder Summary, Export Button
 	imgui.SameLine()
 	imgui.BeginChildStrV("##ExportCard", imgui.NewVec2(0, 0), imgui.ChildFlagsBorders, 0)
 
-	expAvailW := imgui.ContentRegionAvail().X
-	colW := (expAvailW - spX) * 0.5
-	if colW < 90 {
-		colW = 90
-	}
+	if imgui.BeginTableV("##ExportOpts", 2, imgui.TableFlagsSizingStretchSame, imgui.NewVec2(0, 0), 0) {
+		imgui.TableNextRow()
 
-	imgui.BeginGroup()
-	imgui.TextDisabled("Audio (AAC)")
-	imgui.SetNextItemWidth(colW)
-	if imgui.BeginCombo("##Audio", audioOptions[a.audioIdx].label) {
-		for i, opt := range audioOptions {
-			sel := int32(i) == a.audioIdx
-			if imgui.SelectableBoolV(opt.label, sel, 0, imgui.NewVec2(0, 0)) {
-				a.audioIdx = int32(i)
+		imgui.TableSetColumnIndex(0)
+		imgui.TextDisabled("Audio (AAC)")
+		imgui.SetNextItemWidth(-1)
+		if imgui.BeginCombo("##Audio", audioOptions[a.audioIdx].label) {
+			for i, opt := range audioOptions {
+				sel := int32(i) == a.audioIdx
+				if imgui.SelectableBoolV(opt.label, sel, 0, imgui.NewVec2(0, 0)) {
+					a.audioIdx = int32(i)
+				}
 			}
+			imgui.EndCombo()
 		}
-		imgui.EndCombo()
-	}
-	imgui.EndGroup()
 
-	imgui.SameLine()
-
-	imgui.BeginGroup()
-	imgui.TextDisabled("Resolution")
-	imgui.SetNextItemWidth(colW)
-	if imgui.BeginCombo("##Resolution", resOptions[a.resIdx].label) {
-		for i, opt := range resOptions {
-			sel := int32(i) == a.resIdx
-			if imgui.SelectableBoolV(opt.label, sel, 0, imgui.NewVec2(0, 0)) {
-				a.resIdx = int32(i)
+		imgui.TableSetColumnIndex(1)
+		imgui.TextDisabled("Resolution")
+		imgui.SetNextItemWidth(-1)
+		if imgui.BeginCombo("##Resolution", resOptions[a.resIdx].label) {
+			for i, opt := range resOptions {
+				sel := int32(i) == a.resIdx
+				if imgui.SelectableBoolV(opt.label, sel, 0, imgui.NewVec2(0, 0)) {
+					a.resIdx = int32(i)
+				}
 			}
+			imgui.EndCombo()
 		}
-		imgui.EndCombo()
+
+		imgui.EndTable()
 	}
-	imgui.EndGroup()
 
 	imgui.Dummy(imgui.NewVec2(0, 4))
 	hwMode := ffmpeg.HWSoftware
